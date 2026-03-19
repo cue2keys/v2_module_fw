@@ -1,0 +1,155 @@
+name: module_release
+
+on:
+  workflow_run:
+    workflows: [module_ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Decide release execution
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          echo "proceed=false" >>"$GITHUB_OUTPUT"
+          echo "checkout_ref=refs/heads/main" >>"$GITHUB_OUTPUT"
+          echo "skip_reason=" >>"$GITHUB_OUTPUT"
+
+          current_main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          target_sha="$current_main_sha"
+
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            if [ "$WORKFLOW_CONCLUSION" != "success" ]; then
+              echo "skip_reason=module_ci conclusion was ${WORKFLOW_CONCLUSION}" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            if [ "$WORKFLOW_HEAD_SHA" != "$current_main_sha" ]; then
+              echo "skip_reason=module_ci head ${WORKFLOW_HEAD_SHA} is stale; current main is ${current_main_sha}" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            target_sha="$WORKFLOW_HEAD_SHA"
+          fi
+
+          echo "proceed=true" >>"$GITHUB_OUTPUT"
+          echo "checkout_ref=${target_sha}" >>"$GITHUB_OUTPUT"
+
+      - name: Generate release metadata
+        if: steps.gate.outputs.proceed == 'true'
+        id: meta
+        run: |
+          release_tag="$(date -u +'%Y%m%dT%H%M%SZ')"
+          {
+            echo "release_tag=${release_tag}"
+            echo "release_url=https://github.com/${GITHUB_REPOSITORY}/releases/tag/${release_tag}"
+          } >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.proceed == 'true'
+        with:
+          path: v2_module_fw
+          fetch-depth: 0
+          ref: ${{ steps.gate.outputs.checkout_ref }}
+
+      - name: Validate repository shape
+        if: steps.gate.outputs.proceed == 'true'
+        run: |
+          test -x v2_module_fw/tools/build-local.sh
+          test -x v2_module_fw/tools/generate-release-manifest.sh
+          test -x v2_module_fw/tools/prepare-vendor.sh
+          test -x v2_module_fw/tools/run-module-release.sh
+          test -x v2_module_fw/tools/stage-module-release-assets.sh
+
+      - name: Download CI build artifacts
+        if: steps.gate.outputs.proceed == 'true' && github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf v2_module_fw/.out/module-build-download
+          mkdir -p v2_module_fw/.out/module-build-download
+          gh run download "${{ github.event.workflow_run.id }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            -n module-ci-build \
+            -D v2_module_fw/.out/module-build-download
+
+      - name: Install build tools
+        if: steps.gate.outputs.proceed == 'true' && github.event_name == 'workflow_dispatch'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf libnewlib-dev git make
+
+      - name: Prepare vendor dependencies
+        if: steps.gate.outputs.proceed == 'true' && github.event_name == 'workflow_dispatch'
+        run: |
+          ./v2_module_fw/tools/prepare-vendor.sh
+
+      - name: Stage release assets
+        if: steps.gate.outputs.proceed == 'true'
+        id: stage
+        run: |
+          if [ "${{ github.event_name }}" = 'workflow_dispatch' ]; then
+            ./v2_module_fw/tools/run-module-release.sh \
+              --repo "$GITHUB_REPOSITORY" \
+              --release-tag "${{ steps.meta.outputs.release_tag }}" \
+              --release-url "${{ steps.meta.outputs.release_url }}" \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            ./v2_module_fw/tools/stage-module-release-assets.sh \
+              --repo "$GITHUB_REPOSITORY" \
+              --artifact-dir ".out/module-build-download" \
+              --release-dir ".out/module-release" \
+              --release-tag "${{ steps.meta.outputs.release_tag }}" \
+              --release-url "${{ steps.meta.outputs.release_url }}" \
+              --github-output "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub release
+        if: steps.gate.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.meta.outputs.release_tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            v2_module_fw/.out/module-release/* \
+            --target "${{ steps.gate.outputs.checkout_ref }}" \
+            --title "${{ steps.meta.outputs.release_tag }}" \
+            --notes "Automated module firmware release for ${{ steps.gate.outputs.checkout_ref }}"
+
+      - name: Write release summary
+        if: steps.gate.outputs.proceed == 'true'
+        run: |
+          {
+            echo "## Module release"
+            echo
+            echo "- Release tag: \`${{ steps.meta.outputs.release_tag }}\`"
+            echo "- Release URL: ${{ steps.meta.outputs.release_url }}"
+            echo "- Flashable binaries:"
+            find v2_module_fw/.out/module-release -maxdepth 1 -type f -name '*.bin' -printf '  - `%f`\n' | sort
+            echo "- ELF files:"
+            find v2_module_fw/.out/module-release -maxdepth 1 -type f -name '*.elf' -printf '  - `%f`\n' | sort
+            echo "- Manifest: \`${{ steps.stage.outputs.manifest_name }}\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Write skipped summary
+        if: steps.gate.outputs.proceed != 'true'
+        run: |
+          {
+            echo "## Module release"
+            echo
+            echo "- Skipped: ${{ steps.gate.outputs.skip_reason }}"
+          } >>"$GITHUB_STEP_SUMMARY"

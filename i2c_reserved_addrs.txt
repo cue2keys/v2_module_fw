@@ -1,0 +1,14 @@
+# I2C Reserved Addresses
+# Addresses listed here will be excluded from random assignment.
+# Format: one hex address or inclusive range per line.
+# Supported forms: 3C, 20-28, 0x3C, 0x20-0x28
+# Valid dynamic range: 10-6F
+#
+# Example:
+# 6E
+00-10
+70-FF
+3C
+18-1F
+20-28
+38-3B

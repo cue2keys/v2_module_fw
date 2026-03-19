@@ -1,0 +1,47 @@
+vendor/
+
+# macOS
+.DS_Store
+
+# agent / assistant local files
+.agents/
+.claude/
+AGENTS.md
+CLAUDE.md
+
+# editor / misc
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# local env
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# build / temp
+build/
+dist/
+tmp/
+temp/
+.cache/
+
+# firmware artifacts
+*.o
+*.obj
+*.d
+*.a
+*.la
+*.lo
+*.elf
+*.hex
+*.bin
+*.uf2
+*.map
+*.lst
+
+# logs
+*.log

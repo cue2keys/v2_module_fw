@@ -1,0 +1,62 @@
+name: module_ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: v2_module_fw
+          fetch-depth: 0
+
+      - name: Validate repository shape
+        run: |
+          test -x v2_module_fw/tools/build-local.sh
+          test -x v2_module_fw/tools/generate-release-manifest.sh
+          test -x v2_module_fw/tools/prepare-vendor.sh
+          test -x v2_module_fw/tools/run-module-release.sh
+          test -x v2_module_fw/tools/stage-module-release-assets.sh
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf libnewlib-dev git make
+
+      - name: Prepare vendor dependencies
+        run: |
+          ./v2_module_fw/tools/prepare-vendor.sh
+
+      - name: Build all module firmware targets
+        id: build
+        run: |
+          ./v2_module_fw/tools/run-module-release.sh \
+            --repo "$GITHUB_REPOSITORY" \
+            --release-tag "ci-${GITHUB_SHA}" \
+            --release-url "https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: module-ci-build
+          path: v2_module_fw/.out/module-build
+
+      - name: Write workflow summary
+        run: |
+          {
+            echo "## Module CI"
+            echo
+            echo "- Release tag: \`${{ steps.build.outputs.release_tag }}\`"
+            echo "- Manifest: \`${{ steps.build.outputs.manifest_name }}\`"
+            echo "- Flashable binaries:"
+            find v2_module_fw/.out/module-release -maxdepth 1 -type f -name '*.bin' -printf '  - `%f`\n' | sort
+          } >>"$GITHUB_STEP_SUMMARY"
