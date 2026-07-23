@@ -19,7 +19,9 @@ endif
 include ../vendor/ch32fun/ch32fun/ch32fun.mk
 
 I2C_RESERVED_ADDRS?=../i2c_reserved_addrs.txt
-I2C_ADDR_HELPER?=../tools/select-i2c-address.sh
+I2C_SEQ_WRITER?=../tools/write-i2c-seq.sh
+I2C_WRITTEN_ADDRS?=../tmp/i2c_written_addrs.txt
+I2C_WRITE_INTERVAL?=5
 
 flash : cv_flash
 clean : cv_clean
@@ -32,21 +34,39 @@ flash_bin : $(MINICHLINK)/minichlink
 	@if [ ! -f "$(BIN)" ]; then echo "Error: $(BIN) not found"; exit 1; fi
 	$(MINICHLINK)/minichlink -w $(BIN) $(or $(SECTION),$(WRITE_SECTION)) -b
 
-# Write I2C address to option bytes.
+# Flash the firmware and write the I2C address to option bytes in one pass.
+# The firmware and the option byte are programmed in a single minichlink
+# connection (firmware first), so a single device hookup covers both.
 #   make write_i2c I2C_ADDR=20
 #   make write_i2c I2C_ADDR=random
-write_i2c :
-	@if [ "$(I2C_ADDR)" = "random" ]; then \
-	  ADDR=$$(bash "$(I2C_ADDR_HELPER)" --reserved-file "$(I2C_RESERVED_ADDRS)" --mode random); \
-	  if [ -z "$$ADDR" ]; then echo "Error: no available I2C address"; exit 1; fi; \
+#   make write_i2c I2C_ADDR=next   # increment from the last successful write
+# "next" records each successful write in $(I2C_WRITTEN_ADDRS) (gitignored)
+# and skips addresses listed in $(I2C_RESERVED_ADDRS).
+write_i2c : $(TARGET).bin $(MINICHLINK)/minichlink
+	@if [ "$(I2C_ADDR)" = "next" ]; then \
+	  exec bash "$(I2C_SEQ_WRITER)" --minichlink "$(MINICHLINK)/minichlink" \
+	    --firmware "$(TARGET).bin" --write-section "$(WRITE_SECTION)" \
+	    --reserved-file "$(I2C_RESERVED_ADDRS)" --mode next --state-file "$(I2C_WRITTEN_ADDRS)" --once; \
+	elif [ "$(I2C_ADDR)" = "random" ]; then \
+	  exec bash "$(I2C_SEQ_WRITER)" --minichlink "$(MINICHLINK)/minichlink" \
+	    --firmware "$(TARGET).bin" --write-section "$(WRITE_SECTION)" \
+	    --reserved-file "$(I2C_RESERVED_ADDRS)" --mode random --once; \
 	elif [ -n "$(I2C_ADDR)" ]; then \
-	  ADDR=$(I2C_ADDR); \
+	  exec bash "$(I2C_SEQ_WRITER)" --minichlink "$(MINICHLINK)/minichlink" \
+	    --firmware "$(TARGET).bin" --write-section "$(WRITE_SECTION)" \
+	    --addr "$(I2C_ADDR)" --once; \
 	else \
 	  echo "Error: I2C_ADDR not set"; exit 1; \
-	fi; \
-	echo "Writing I2C address 0x$$ADDR to option bytes..."; \
-	ADDR_DEC=$$((0x$$ADDR)); \
-	ADDR_COMP=$$((255 - ADDR_DEC)); \
-	printf "\\x$$(printf '%02x' $$ADDR_DEC)\\x$$(printf '%02x' $$ADDR_COMP)" > /tmp/i2c_ob.bin && \
-	$(MINICHLINK)/minichlink -w /tmp/i2c_ob.bin option+4 -b && \
-	rm -f /tmp/i2c_ob.bin
+	fi
+
+# Repeatedly flash the firmware and write the next I2C address (Ctrl-C to stop).
+# Each attempt programs firmware + the next available address in one connection;
+# a failed attempt (e.g. no module attached) changes nothing, and only a
+# successful write advances. Swap to the next module after each success.
+#   make write_i2c_loop
+#   make write_i2c_loop I2C_WRITE_INTERVAL=10
+write_i2c_loop : $(TARGET).bin $(MINICHLINK)/minichlink
+	@bash "$(I2C_SEQ_WRITER)" --minichlink "$(MINICHLINK)/minichlink" \
+	  --firmware "$(TARGET).bin" --write-section "$(WRITE_SECTION)" \
+	  --reserved-file "$(I2C_RESERVED_ADDRS)" --mode next --state-file "$(I2C_WRITTEN_ADDRS)" \
+	  --interval "$(I2C_WRITE_INTERVAL)"

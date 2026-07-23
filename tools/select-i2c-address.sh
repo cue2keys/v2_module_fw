@@ -9,18 +9,23 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 MODE=""
 RESERVED_FILE=""
+STATE_FILE=""
 EXCLUDED=()
 CANDIDATES=()
 
 usage() {
   cat <<'EOF'
-Usage: select-i2c-address.sh --reserved-file <path> --mode <list|random>
+Usage: select-i2c-address.sh --reserved-file <path> --mode <list|random|next> [--state-file <path>]
 
 Parses reserved I2C addresses from a file containing:
 - blank lines and comments
 - single hex addresses like 3C
 - inclusive hex ranges like 20-28
 - optional 0x prefixes
+
+Mode next requires --state-file and prints the smallest available address
+strictly greater than the last address recorded in the state file
+(or the smallest available address when the state file is missing or empty).
 EOF
 }
 
@@ -98,6 +103,46 @@ load_reserved_file() {
   done < "$RESERVED_FILE"
 }
 
+last_written_address() {
+  local line
+  local token
+  local last=""
+
+  [ -f "$STATE_FILE" ] || return 0
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    token="$(printf '%s' "$line" | tr -d '[:space:]')"
+    [ -n "$token" ] || continue
+    last="$(normalize_hex_token "$token")" || die "invalid I2C address in state file: $token"
+  done < "$STATE_FILE"
+
+  printf '%s' "$last"
+}
+
+next_candidate() {
+  local last
+  local last_decimal
+  local candidate
+
+  last="$(last_written_address)"
+
+  if [ -z "$last" ]; then
+    printf '%s\n' "${CANDIDATES[0]}"
+    return
+  fi
+
+  last_decimal=$((16#$last))
+  for candidate in "${CANDIDATES[@]}"; do
+    if [ "$((16#$candidate))" -gt "$last_decimal" ]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+
+  die "no available I2C address greater than $last; reset the state file to start over"
+}
+
 build_candidates() {
   local value
 
@@ -120,6 +165,10 @@ while [ "$#" -gt 0 ]; do
       MODE="$2"
       shift 2
       ;;
+    --state-file)
+      STATE_FILE="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -135,6 +184,9 @@ done
 
 case "$MODE" in
   list|random) ;;
+  next)
+    [ -n "$STATE_FILE" ] || die "--state-file is required for mode next"
+    ;;
   *)
     die "unsupported mode: $MODE"
     ;;
@@ -149,5 +201,8 @@ case "$MODE" in
     ;;
   random)
     printf '%s\n' "${CANDIDATES[$((RANDOM % ${#CANDIDATES[@]}))]}"
+    ;;
+  next)
+    next_candidate
     ;;
 esac
